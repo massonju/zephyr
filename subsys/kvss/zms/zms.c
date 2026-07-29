@@ -1108,7 +1108,7 @@ static int zms_find_ate_with_id(struct zms_fs *fs, zms_id_t id, uint64_t start_a
  * that has just been started. The data to gc is in the sector after this new
  * sector.
  */
-static int zms_gc(struct zms_fs *fs)
+static int zms_gc(struct zms_fs *fs, struct zms_gc_write_entry *entry)
 {
 	int rc;
 	int sec_closed;
@@ -1213,6 +1213,23 @@ static int zms_gc(struct zms_fs *fs)
 		 * needed unless it is a deleted item.
 		 */
 		if (wlk_prev_addr == gc_prev_addr) {
+			/* If we have a pending write with the same ID,
+			 * skip copying the old version — write new data instead
+			 */
+			if (entry && !entry->is_written &&
+			    (entry->id == gc_ate.id)) {
+				LOG_DBG("Replacing entry %lld during GC",
+					(long long)gc_ate.id);
+				rc = zms_flash_write_entry(fs, entry->id,
+							   entry->data,
+							   entry->len);
+				if (rc) {
+					return rc;
+				}
+				entry->is_written = true;
+				continue;
+			}
+
 			/* copy needed */
 			LOG_DBG("Moving %lld, len %d", (long long)gc_ate.id, gc_ate.len);
 
@@ -1586,7 +1603,7 @@ static int zms_init(struct zms_fs *fs)
 		 **/
 		zms_lookup_cache_fill(fs, fs->ate_wra);
 #endif
-		rc = zms_gc(fs);
+		rc = zms_gc(fs, NULL);
 		goto end;
 	}
 
@@ -1719,6 +1736,7 @@ ssize_t zms_write(struct zms_fs *fs, zms_id_t id, const void *data, size_t len)
 	int rc;
 	size_t data_size;
 	uint32_t gc_count;
+	struct zms_gc_write_entry wrt_entry;
 	uint32_t required_space = 0U; /* no space, appropriate for delete ate */
 
 	if (!fs) {
@@ -1853,12 +1871,25 @@ no_cached_entry:
 			LOG_ERR("Failed to close the sector, returned = %d", rc);
 			goto end;
 		}
-		rc = zms_gc(fs);
+
+		if (gc_count == 0) {
+			wrt_entry.id = id;
+			wrt_entry.data = data;
+			wrt_entry.len = len;
+			wrt_entry.is_written = false;
+		}
+
+		rc = zms_gc(fs, &wrt_entry);
 		if (rc) {
 			LOG_ERR("Garbage collection failed, returned = %d", rc);
 			goto end;
 		}
 		gc_count++;
+
+		if (wrt_entry.is_written) {
+			break;
+		}
+
 	}
 	rc = len;
 end:
@@ -2173,7 +2204,7 @@ int zms_sector_use_next(struct zms_fs *fs)
 		goto end;
 	}
 
-	ret = zms_gc(fs);
+	ret = zms_gc(fs, NULL);
 
 end:
 	k_mutex_unlock(&fs->zms_lock);

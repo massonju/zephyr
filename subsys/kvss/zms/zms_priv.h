@@ -112,4 +112,11 @@ struct zms_ate {
 
 #define ZMS_DATA_IN_ATE_SIZE SIZEOF_FIELD(struct zms_ate, data)
 
+struct zms_gc_write_entry {
+    zms_id_t id;
+    const void *data;
+    uint16_t len;
+    bool is_written;
+};
+
 #endif /* __ZMS_PRIV_H_ */
